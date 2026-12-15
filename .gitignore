@@ -1,0 +1,8 @@
+.vs/
+x64/
+*.user
+*.suo
+*.exe
+*.obj
+*.lib
+*.pdb

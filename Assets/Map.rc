@@ -1,0 +1,11 @@
+#include "winres.h"
+#include "Version.h"
+#include "PuzzleView.h"
+
+IDR_ISLAND RCDATA "Island.png"
+#include "PuzzlePhotos.rc2"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION VERSION
+BEGIN
+END
