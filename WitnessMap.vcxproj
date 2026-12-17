@@ -53,7 +53,9 @@
     <ClInclude Include="src\Panels.h" />
     <ClInclude Include="src\PuzzleLocations.h" />
     <ClInclude Include="src\PuzzleView.h" />
+    <ClInclude Include="src\Environmental.h" />
     <ClInclude Include="src\Version.h" />
+    <ClCompile Include="src\Environmental.cpp" />
     <ClCompile Include="src\GameReader.cpp" />
     <ClCompile Include="src\Main.cpp" />
     <ClCompile Include="src\PuzzleView.cpp" />

@@ -126,12 +126,57 @@ void GameReader::ReadPanels(uintptr_t entities) {
         panels = std::make_shared<const std::vector<Panel>>(std::move(remaining));
 }
 
+void GameReader::LoadEnvironment() {
+    if (environment.glyphs) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextGlyphAttempt) return;
+    nextGlyphAttempt = now + 3s;
+    if (process) {
+        wchar_t exe[32768];
+        DWORD size = DWORD(std::size(exe));
+        if (QueryFullProcessImageNameW(process,0,exe,&size))
+            gameArchive = std::filesystem::path(exe).parent_path()/L"data-pc.zip";
+    }
+    // Remember custom Steam library paths across disconnects. The game
+    // releases its exclusive archive lock only after it has exited.
+    if (gameArchive.empty()) gameArchive = Environment::DefaultArchive();
+    environment.glyphs = Environment::LoadGlyphs(gameArchive);
+}
+
+void GameReader::ReadReports(uintptr_t entities) {
+    using Environment::Status;
+    for (int i = 0; i < Environment::total; ++i) {
+        const int id = Environment::reports[i].id;
+        auto& result = environment.progress[i];
+        result = Status::Unknown;
+        uintptr_t address;
+        Position position;
+        int lit;
+        // Obelisk_Report has its own lit flag, independent of panel progress.
+        if (Entity(entities,id,address,position) && Read(address+0xD8,lit) && (lit==0 || lit==1))
+            result = lit ? Status::Solved : Status::Unsolved;
+    }
+}
+
 MapState GameReader::Poll() {
-    auto offline = [&](Connection status) {
-        panels.reset();
-        return MapState{status};
-    };
     auto status = Connect();
+    if (status == Connection::Waiting && !checkedSave) nextGlyphAttempt = {};
+    LoadEnvironment();
+    if (process) checkedSave = false;
+    auto offline = [&](Connection reason) {
+        panels.reset();
+        if (reason != Connection::Waiting || !checkedSave) {
+            environment.progress.fill(Environment::Status::Unknown);
+            environment.fromSave = false;
+            if (reason == Connection::Waiting) {
+                environment.fromSave = Environment::ReadLatest(environment.progress);
+                checkedSave = true;
+            }
+        }
+        MapState state{reason};
+        state.environment = environment;
+        return state;
+    };
     if (status != Connection::Live) return offline(status);
     uintptr_t manager, entities;
     if (!Ready(manager, entities)) return offline(Connection::Loading);
@@ -139,10 +184,12 @@ MapState GameReader::Poll() {
     auto now = std::chrono::steady_clock::now();
     if (!panels || manager != lastManager || now >= nextScan) {
         ReadPanels(entities);
+        environment.fromSave = false;
+        ReadReports(entities);
         lastManager = manager;
         nextScan = now + 1s;
     }
-    MapState state{Connection::Live, {}, panels, std::size(PANELS), unknown};
+    MapState state{Connection::Live, {}, panels, std::size(PANELS), unknown, environment};
     uintptr_t address;
     Position player;
     if (Entity(entities, 0x1E465, address, player) && player != Position{}) state.player = player;

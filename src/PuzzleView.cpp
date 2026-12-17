@@ -152,7 +152,7 @@ constexpr ARGB ink = 0xff20262c, muted = 0xff66717a, teal = 0xff19796f, white = 
 constexpr ARGB line = 0xffe6eaeb, black = 0xff191d22, coral = 0xffef453c;
 constexpr ARGB palette[] = {0xff19467e, 0xff2667ac, 0xff3295c2, 0xff37b6b2, 0xff83ce99, 0xffbbda62, 0xffffd439};
 constexpr int bar = 66;
-const RectF layers(18, bar + 18, 270, 354);
+const RectF layers(18, bar + 18, 270, 392);
 
 void Box(Graphics& g, RectF r, ARGB color, float radius = 0) {
     SolidBrush brush(color);
@@ -206,7 +206,7 @@ struct Labels {
 
 enum class Action {
     Map, None, Layers, Locate, Fit, Plus, Minus, Display, Progress,
-    Puzzles, Player, Follow, Size, Close, Previous, Next
+    Stones, Glyph, Puzzles, Player, Follow, Size, Close, Previous, Next
 };
 
 struct PuzzleView {
@@ -226,6 +226,186 @@ struct PuzzleView {
     int current = 0;
     const PuzzleLocation* location = nullptr;
 
+    bool obelisks = true;
+    int stone = -1, page = 0, enlarged = -1;
+    bool galleryRight = false;
+    PointF overviewCenter;
+    float overviewZoom = 1;
+    static constexpr int perPage = 9;
+    std::vector<int> pending;
+
+    int Remaining(int first, int count) const {
+        auto& progress = state.environment.progress;
+        auto begin = progress.begin()+first;
+        if (std::find(begin,begin+count,Environment::Status::Unknown) != begin+count) return -1;
+        return int(std::count(begin,begin+count,Environment::Status::Unsolved));
+    }
+
+    void ShowArea(int index) {
+        if (enlarged < 0) {
+            overviewCenter = center;
+            overviewZoom = zoom;
+        }
+        enlarged = index;
+        const auto& area = Environment::reports[index].area;
+        center = Pixel({area.x, area.y, 0});
+        zoom = 2.4f;
+    }
+
+    void LeaveArea() {
+        if (enlarged < 0) return;
+        enlarged = -1;
+        center = overviewCenter;
+        zoom = overviewZoom;
+    }
+
+    void RefreshGallery() {
+        if (stone < 0) return;
+        pending.clear();
+        auto& ob = Environment::stones[stone];
+        for (int i = ob.first; i < ob.first + ob.count; ++i) {
+            if (state.environment.progress[i] != Environment::Status::Solved) pending.push_back(i);
+        }
+        if (enlarged >= 0 && state.environment.progress[enlarged] == Environment::Status::Solved)
+            LeaveArea();
+        if (enlarged >= 0)
+            page = int(std::find(pending.begin(),pending.end(),enlarged)-pending.begin())/perPage;
+        else page = std::min(page, Pages()-1);
+    }
+
+    int Pages() const { return std::max(1, (int(pending.size())+perPage-1)/perPage); }
+
+    void Navigate(int step) {
+        if (stone < 0) {
+            if (!hits.empty()) Choose(step);
+            return;
+        }
+        if (!state.environment.glyphs) return;
+        if (enlarged >= 0) {
+            auto it = std::find(pending.begin(),pending.end(),enlarged);
+            int n = int(pending.size());
+            int index = (int(it-pending.begin()) + step + n) % n;
+            ShowArea(pending[index]);
+            page = index/perPage;
+        } else page = (page + step + Pages()) % Pages();
+        Redraw();
+    }
+
+    PointF StonePoint(int i) const { return Screen(Environment::stones[i].position); }
+
+    int StoneAt(PointF p) const {
+        if (obelisks) {
+            for (int i = 0; i < int(std::size(Environment::stones)); ++i) {
+                auto a = StonePoint(i);
+                if (std::hypot(p.X-a.X,p.Y-a.Y) <= 17 ||
+                    std::hypot(p.X-a.X-13,p.Y-a.Y+14) <= 12) return i;
+            }
+        }
+        return -1;
+    }
+
+    RectF Gallery() const {
+        float side = std::min({402.f, width/2.f-70, height-bar-166.f});
+        return {galleryRight ? width-side-78 : 18, bar+18.f, side, side+130};
+    }
+
+    RectF Tile(int slot) const {
+        auto r = Gallery();
+        float step = (r.Width-20)/3;
+        if (enlarged >= 0) return {r.X+14,r.Y+82,r.Width-28,r.Width-28};
+        return {r.X+14+step*(slot%3),r.Y+82+step*(slot/3),step-8,step-8};
+    }
+
+    int TileAt(PointF p) const {
+        if (enlarged >= 0) return Tile(0).Contains(p) ? enlarged : -1;
+        for (int k=0; k<perPage && page*perPage+k<int(pending.size()); ++k)
+            if (Tile(k).Contains(p)) return pending[page*perPage+k];
+        return -1;
+    }
+
+    void DrawStones(Graphics& g) const {
+        if (!obelisks) return;
+        const auto& f = *fonts;
+        for (int i=0; i<int(std::size(Environment::stones)); ++i) {
+            auto p = StonePoint(i);
+            if (p.X < -30 || p.X > width+30 || p.Y < bar-30 || p.Y > height+30) continue;
+            auto& ob = Environment::stones[i];
+            int left = Remaining(ob.first,ob.count);
+            if (i == stone) Dot(g,p.X,p.Y,23,0xfff8c04c);
+            Dot(g,p.X,p.Y+2,18,0x55052632);
+            Dot(g,p.X,p.Y,17,white);
+            Dot(g,p.X,p.Y,15,left==0 ? teal : 0xff192832);
+            PointF shape[] = {{p.X,p.Y-10},{p.X+5,p.Y-6},{p.X+6,p.Y+9},
+                              {p.X-6,p.Y+9},{p.X-5,p.Y-6}};
+            SolidBrush gold(0xffffd683),shade(0xffbc8338);
+            g.FillPolygon(&gold,shape,5);
+            shape[3].X = p.X;
+            g.FillPolygon(&shade,shape,4);
+            Dot(g,p.X+13,p.Y-14,11.5f,white);
+            Dot(g,p.X+13,p.Y-14,10,left==0 ? teal : 0xffffcc69);
+            f.Draw(g,left<0 ? L"?" : std::to_wstring(left),f.caption,
+                   {p.X+1,p.Y-25,24,22},left==0 ? white : ink,StringAlignmentCenter);
+        }
+    }
+
+    void DrawGallery(Graphics& g) const {
+        auto& f = *fonts;
+        auto& ob = Environment::stones[stone];
+        auto r = Gallery();
+        Surface(g,r);
+        f.Draw(g,std::wstring(ob.name)+L" 오벨리스크",f.heading,{r.X+15,r.Y+4,r.Width-60,40},ink);
+        f.Draw(g,L"\uE711",f.icon,{r.GetRight()-44,r.Y+2,42,42},muted,StringAlignmentCenter);
+        int left = Remaining(ob.first,ob.count);
+        std::wstring subtitle = left < 0 ? L"상태 미확인 문양은 ? 표시" :
+            L"미해결 " + std::to_wstring(left) + L" / " + std::to_wstring(ob.count);
+        if (state.environment.fromSave) subtitle += L"   ·   최근 저장";
+        f.Draw(g,subtitle,f.caption,{r.X+15,r.Y+39,r.Width-30,24},teal);
+        auto& icons = state.environment.glyphs;
+        if (pending.empty()) {
+            f.Draw(g,L"이곳의 환경 퍼즐을 모두 풀었습니다.",f.strong,
+                   {r.X+10,r.Y+84,r.Width-20,r.Width-30},teal,StringAlignmentCenter,true);
+        }
+        if (!pending.empty() && !icons) {
+            const bool waiting = state.status == Connection::Waiting;
+            Box(g,{r.X+14,r.Y+82,r.Width-28,r.Width-28},0xff162731,9);
+            f.Draw(g,L"문양을 불러오는 중",f.heading,
+                   {r.X+20,r.Y+r.Width/2, r.Width-40,40},white,StringAlignmentCenter);
+            auto help = waiting ? L"설치 경로를 확인하고 있습니다. 다른 드라이브에 설치했다면 게임을 한 번 실행해 주세요." :
+                L"처음 한 번은 게임을 저장하고 종료해 주세요. 지도를 열어 두면 문양을 자동으로 저장합니다.";
+            f.Draw(g,help,f.body,{r.X+32,r.Y+r.Width/2+40,r.Width-64,100},
+                   0xffe3eded,StringAlignmentCenter,true);
+            f.Draw(g,L"자동으로 다시 시도합니다.",f.caption,
+                   {r.X,r.GetBottom()-66,r.Width,42},teal,StringAlignmentCenter);
+            return;
+        }
+        for (int k=0; k<perPage && page*perPage+k<int(pending.size()); ++k) {
+            int index = enlarged >= 0 ? enlarged : pending[page*perPage+k];
+            auto tile = Tile(k);
+            Box(g,tile,0xff162731,9);
+            auto& pixels = (*icons)[index];
+            constexpr int n = Environment::iconSize;
+            Bitmap glyph(n,n,n*4,PixelFormat32bppPARGB,(BYTE*)pixels.data());
+            g.DrawImage(&glyph,RectF(tile.X+6,tile.Y+10,tile.Width-12,tile.Height-14));
+            std::wstring face = std::to_wstring(Environment::reports[index].face)+L"면";
+            if (state.environment.progress[index]==Environment::Status::Unknown) face+=L" ?";
+            f.Draw(g,face,f.caption,{tile.X+5,tile.Y+1,55,17},0xffffd683);
+            if (enlarged >= 0) break;
+        }
+        if (!pending.empty()) {
+            auto note = enlarged >= 0 ? L"금색 원 주변을 탐색해 보세요." : L"문양을 눌러 탐색 범위 보기";
+            f.Draw(g,note,f.caption,{r.X,r.GetBottom()-75,r.Width,30},muted,StringAlignmentCenter);
+        }
+        float y = r.GetBottom()-43;
+        std::wstring tip = pending.empty() ? L"" : L"1 / 1";
+        if (enlarged < 0 && Pages()>1) tip = std::to_wstring(page+1)+L" / "+std::to_wstring(Pages());
+        if (enlarged >= 0) tip = L"문양을 눌러 목록으로";
+        f.Draw(g,tip,f.caption,{r.X,y,r.Width,40},muted,StringAlignmentCenter);
+        if (enlarged >= 0 ? pending.size()>1 : Pages()>1) {
+            f.Draw(g,L"‹ 이전",f.strong,{r.X+13,y,65,40},teal);
+            f.Draw(g,L"다음 ›",f.strong,{r.GetRight()-78,y,65,40},teal,StringAlignmentFar);
+        }
+    }
+
     bool LoadMap() {
         GdiplusStartupInput input;
         if (GdiplusStartup(&token, &input, nullptr) != Ok) return false;
@@ -243,10 +423,16 @@ struct PuzzleView {
         token = 0;
     }
 
-    float LeftInset() const { return showLayers ? layers.GetRight() + 12 : 12; }
-    PointF Anchor() const { return {(width + LeftInset() - 68) / 2, (height + bar) / 2.f}; }
+    float LeftInset() const {
+        if (enlarged >= 0) return galleryRight ? 12 : Gallery().GetRight() + 12;
+        return showLayers ? layers.GetRight() + 12 : 12;
+    }
+    float MapRight() const {
+        return enlarged >= 0 && galleryRight ? Gallery().X - 12 : width - 68.f;
+    }
+    PointF Anchor() const { return {(MapRight() + LeftInset()) / 2, (height + bar) / 2.f}; }
     float Scale() const {
-        return zoom * std::max(.01f, std::min((width - LeftInset() - 68) / mapWidth,
+        return zoom * std::max(.01f, std::min((MapRight() - LeftInset()) / mapWidth,
                                                (height - bar - 20.f) / mapHeight));
     }
 
@@ -264,6 +450,10 @@ struct PuzzleView {
     void Redraw() const { InvalidateRect(window, nullptr, FALSE); }
 
     void Dismiss() {
+        LeaveArea();
+        stone = -1;
+        page = 0;
+        pending.clear();
         hits.clear();
         location = nullptr;
         photo.Clear();
@@ -291,7 +481,9 @@ struct PuzzleView {
                 current = index;
             }
         }
+        bool changed = next.environment.progress != state.environment.progress;
         state = std::move(next);
+        if (changed) RefreshGallery();
         if (follow && state.player) center = Pixel(*state.player);
         Redraw();
     }
@@ -316,7 +508,7 @@ struct PuzzleView {
             dragCenter = center;
             dragging = true;
         }
-        Dismiss();
+        if (enlarged < 0) Dismiss();
         Redraw();
     }
 
@@ -344,7 +536,7 @@ struct PuzzleView {
         return {right ? width - w - 78 : 18, bar + 18.f, w, h};
     }
 
-    bool LayersVisible() const { return showLayers && (hits.empty() || Card().X > layers.GetRight()); }
+    bool LayersVisible() const { return showLayers && enlarged < 0 && (stone < 0 || Gallery().X > layers.GetRight()) && (hits.empty() || Card().X > layers.GetRight()); }
 
     float DistanceTo(int index, PointF pt) const {
         auto p = Marker(index);
@@ -352,6 +544,8 @@ struct PuzzleView {
     }
 
     bool OverMarker(PointF pt) const {
+        if (enlarged >= 0) return false;
+        if (StoneAt(pt) >= 0) return true;
         if (!puzzles || !state.remaining) return false;
         for (int i = 0; i < int(state.remaining->size()); ++i)
             if (DistanceTo(i, pt) <= radius + 4) return true;
@@ -359,6 +553,21 @@ struct PuzzleView {
     }
 
     void Pick(PointF pt) {
+        if (enlarged >= 0) return;
+        int index = StoneAt(pt);
+        if (index >= 0) {
+            Dismiss();
+            follow = false;
+            stone = index;
+            galleryRight = StonePoint(stone).X < (width-60)/2.f;
+            RefreshGallery();
+            Redraw();
+            return;
+        }
+        if (stone >= 0) {
+            Dismiss();
+            Redraw();
+        }
         if (!puzzles || !state.remaining) return;
         std::vector<std::pair<float, int>> nearby;
         for (int i = 0; i < int(state.remaining->size()); ++i) {
@@ -390,6 +599,17 @@ struct PuzzleView {
             if (LocateButton().Contains(p) && state.player) return Action::Locate;
             return Action::None;
         }
+        if (stone >= 0 && Gallery().Contains(p)) {
+            auto r = Gallery();
+            if (p.Y < r.Y+48 && p.X >= r.GetRight()-44) return Action::Close;
+            if (!state.environment.glyphs) return Action::None;
+            if (p.Y > r.GetBottom()-43 && (enlarged>=0 ? pending.size()>1 : Pages()>1)) {
+                if (p.X < r.X+80) return Action::Previous;
+                if (p.X > r.GetRight()-80) return Action::Next;
+            }
+            if (TileAt(p) >= 0) return Action::Glyph;
+            return Action::None;
+        }
         if (!hits.empty() && Card().Contains(p)) {
             auto r = Card();
             if (p.Y < r.Y + 48 && p.X >= r.GetRight() - 44) return Action::Close;
@@ -407,7 +627,8 @@ struct PuzzleView {
                 if (y >= 98 && y < 136) return Action::Puzzles;
                 if (y >= 136 && y < 174) return Action::Player;
                 if (y >= 174 && y < 212) return Action::Follow;
-                if (y >= 245 && y < 273) return Action::Size;
+                if (y >= 212 && y < 250) return Action::Stones;
+                if (y >= 283 && y < 311) return Action::Size;
             }
             return Action::None;
         }
@@ -435,8 +656,14 @@ struct PuzzleView {
         case Action::None: return;
         case Action::Plus: ZoomAt(Anchor(), zoom * 1.35f); return;
         case Action::Minus: ZoomAt(Anchor(), zoom / 1.35f); return;
-        case Action::Previous: if (!hits.empty()) Choose(-1); return;
-        case Action::Next: if (!hits.empty()) Choose(1); return;
+        case Action::Previous: Navigate(-1); return;
+        case Action::Next: Navigate(1); return;
+        case Action::Stones: obelisks = !obelisks; break;
+        case Action::Glyph:
+            if (enlarged >= 0) LeaveArea();
+            else if (int index = TileAt(p); index >= 0) ShowArea(index);
+            Redraw();
+            return;
         case Action::Layers: showLayers = !LayersVisible(); break;
         case Action::Display: progress = false; break;
         case Action::Progress: progress = true; break;
@@ -446,6 +673,7 @@ struct PuzzleView {
             if (!player) follow = false;
             break;
         case Action::Fit:
+            LeaveArea();
             follow = false;
             center = {mapWidth / 2.f, mapHeight / 2.f};
             zoom = 1;
@@ -455,6 +683,7 @@ struct PuzzleView {
             if (!follow) break;
             [[fallthrough]];
         case Action::Locate:
+            LeaveArea();
             player = true;
             if (state.player) {
                 center = Pixel(*state.player);
@@ -475,10 +704,9 @@ struct PuzzleView {
         follow = false;
         center = {dragCenter.X - dx / Scale(), dragCenter.Y - dy / Scale()};
         ClampCenter();
-        Dismiss();
+        if (enlarged < 0) Dismiss();
         Redraw();
     }
-
     void DrawChrome(Graphics& g) const {
         auto& f = *fonts;
         Box(g, {0,0,float(width),bar}, white);
@@ -496,7 +724,13 @@ struct PuzzleView {
         Box(g, {194,28,18,12}, muted, 3);
         std::wstring count = state.remaining ? std::to_wstring(state.remaining->size()) : L"–";
         if (state.unknown) count = count == L"0" ? L"–" : count + L"+";
-        f.Draw(g, L"미해결 퍼즐  (" + count + L")", f.strong, {220,0,165,bar}, ink);
+        f.Draw(g, L"미해결 패널  (" + count + L")", f.strong, {220,0,165,bar}, ink);
+
+        if (width >= 920) {
+            int left = Remaining(0,Environment::total);
+            std::wstring n = left < 0 ? L"–" : std::to_wstring(left);
+            f.Draw(g,L"미해결 환경 퍼즐  ("+n+L")",f.strong,{365,0,163,bar},teal);
+        }
 
         std::wstring status = L"게임 실행 대기 중";
         switch (state.status) {
@@ -504,7 +738,7 @@ struct PuzzleView {
         case Connection::Loading: status = L"게임 로딩 중"; break;
         case Connection::AccessDenied: status = L"읽기 권한 없음"; break;
         case Connection::Unavailable: status = L"연결 재시도 중"; break;
-        case Connection::Waiting: break;
+        case Connection::Waiting: if (state.environment.fromSave) status = L"환경 · 최근 저장"; break;
         }
         if (state.unknown) status = std::to_wstring(state.unknown) + L"개 확인 중";
         Dot(g, width - 365.f, 33, 4.5f, state.player && !state.unknown ? 0xff20a881 : 0xffd49a39);
@@ -539,7 +773,7 @@ struct PuzzleView {
         Box(g, {x + (progress ? 169 : 34),y+87,67,3}, teal);
         x += 20;
         if (progress) {
-            f.Draw(g, L"해결한 퍼즐", f.strong, {x,y+106,108,26}, ink);
+            f.Draw(g, L"일반 퍼즐 해결", f.strong, {x,y+106,108,26}, ink);
             float fraction = 0;
             std::wstring solved = L"–";
             if (state.remaining && state.total && !state.unknown) {
@@ -558,8 +792,14 @@ struct PuzzleView {
             } else coords << L"위치를 기다리는 중";
             f.Draw(g, coords.str(), f.caption, {x,y+205,230,28}, muted);
             Box(g, {x,y+249,230,1}, line);
-            f.Draw(g, L"퍼즐 점을 누르면 장소 사진과 안내가 열립니다. 지하 퍼즐은 높이(Z)를 확인하세요.",
-                f.body, {x,y+260,232,82}, muted, StringAlignmentNear, true);
+            int left = Remaining(0,Environment::total);
+            f.Draw(g,L"환경 퍼즐 해결",f.strong,{x,y+263,115,26},ink);
+            auto n = left < 0 ? L"–" : std::to_wstring(Environment::total-left)+L" / 135";
+            f.Draw(g,n,f.brand,{x+115,y+263,115,26},teal,StringAlignmentFar);
+            Box(g, {x,y+300,230,7}, line, 3);
+            if (left>=0) Box(g,{x,y+300,230.f*(Environment::total-left)/Environment::total,7},teal);
+            f.Draw(g,L"오벨리스크를 누르면 남은 환경 퍼즐의 문양을 볼 수 있습니다.",f.body,
+                   {x,y+318,232,62},muted,StringAlignmentNear,true);
             return;
         }
         auto toggle = [&](float cy, bool on, LPCWSTR label) {
@@ -567,23 +807,26 @@ struct PuzzleView {
             Dot(g, x + (on ? 23 : 9), cy, 6.6f, white);
             f.Draw(g, label, f.body, {x+45,cy-18,162,36}, ink);
         };
-        toggle(y+117, puzzles, L"미해결 퍼즐");
+        toggle(y+117, puzzles, L"미해결 패널");
         toggle(y+155, player, L"내 위치");
         toggle(y+193, follow, L"내 위치 따라가기");
         Dot(g, x+220, y+117, 6, palette[1]);
         Dot(g, x+220, y+155, 6, coral);
-        Box(g, {x,y+216,230,1}, line);
-        f.Draw(g, L"표시 크기", f.strong, {x,y+222,165,28}, ink);
-        f.Draw(g, std::to_wstring(int(std::round(radius*2))) + L" px", f.caption, {x+160,y+222,70,28}, muted, StringAlignmentFar);
+        toggle(y+231, obelisks, L"오벨리스크");
+        Dot(g,x+220,y+231,7,0xff192832);
+        Dot(g,x+220,y+231,4,0xffffcc69);
+        Box(g, {x,y+254,230,1}, line);
+        f.Draw(g, L"표시 크기", f.strong, {x,y+260,165,28}, ink);
+        f.Draw(g, std::to_wstring(int(std::round(radius*2))) + L" px", f.caption, {x+160,y+260,70,28}, muted, StringAlignmentFar);
         float value = 226 * (radius - 4) / 8;
-        Box(g, {x+2,y+258,226,3}, line);
-        Box(g, {x+2,y+258,value,3}, teal);
-        Dot(g, x+2+value, y+259, 8, teal);
-        Dot(g, x+2+value, y+259, 6, white);
-        f.Draw(g, L"내 위치에서의 거리", f.strong, {x,y+274,230,28}, ink);
-        for (int i = 0; i < 7; ++i) Box(g, {x+33*i,y+308,31,7}, palette[i]);
-        f.Draw(g, L"가까운 퍼즐", f.caption, {x,y+316,110,26}, muted);
-        f.Draw(g, L"먼 퍼즐", f.caption, {x+110,y+316,120,26}, muted, StringAlignmentFar);
+        Box(g, {x+2,y+296,226,3}, line);
+        Box(g, {x+2,y+296,value,3}, teal);
+        Dot(g, x+2+value, y+297, 8, teal);
+        Dot(g, x+2+value, y+297, 6, white);
+        f.Draw(g, L"내 위치에서의 거리", f.strong, {x,y+312,230,28}, ink);
+        for (int i = 0; i < 7; ++i) Box(g, {x+33*i,y+346,31,7}, palette[i]);
+        f.Draw(g, L"가까운 퍼즐", f.caption, {x,y+354,110,26}, muted);
+        f.Draw(g, L"먼 퍼즐", f.caption, {x+110,y+354,120,26}, muted, StringAlignmentFar);
     }
 
     void DrawCard(Graphics& g) const {
@@ -614,6 +857,19 @@ struct PuzzleView {
         } else f.Draw(g, L"지도를 누르거나 Esc 키로 닫기", f.caption, {x,bottom,w,42}, muted);
     }
 
+    void DrawArea(Graphics& g) const {
+        const auto& area = Environment::reports[enlarged].area;
+        auto p = Screen({area.x, area.y, 0});
+        float r = area.radius * pixelsPerUnit * Scale();
+        RectF bounds(p.X-r, p.Y-r, 2*r, 2*r);
+        SolidBrush tint(0x42ffcf49);
+        Pen contrast(0xb3453217, 6.f);
+        Pen ring(0xffffd563, 3.f);
+        g.FillEllipse(&tint, bounds);
+        g.DrawEllipse(&contrast, bounds);
+        g.DrawEllipse(&ring, bounds);
+    }
+
     void DrawMarkers(Graphics& g) const {
         int selected = hits.empty() ? -1 : hits[current];
         auto draw = [&](int i) {
@@ -631,11 +887,13 @@ struct PuzzleView {
             Dot(g, p.X, p.Y, radius + 1.5f, white);
             Dot(g, p.X, p.Y, radius, palette[shade]);
         };
-        if (puzzles && state.remaining) {
+        if (enlarged >= 0) DrawArea(g);
+        else if (puzzles && state.remaining) {
             for (int i = 0; i < int(state.remaining->size()); ++i)
                 if (i != selected) draw(i);
             if (selected >= 0) draw(selected);
         }
+        if (enlarged < 0) DrawStones(g);
         if (player && state.player) {
             auto p = Screen(*state.player);
             Dot(g, p.X, p.Y, 24, 0x47ed312a);
@@ -658,6 +916,7 @@ struct PuzzleView {
         DrawChrome(g);
         if (LayersVisible()) DrawLayers(g);
         if (!hits.empty()) DrawCard(g);
+        if (stone >= 0) DrawGallery(g);
         g.Flush(FlushIntentionSync);
         BITMAPINFO info{};
         info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
@@ -723,7 +982,9 @@ LRESULT CALLBACK MapWindow(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(window, &pt);
         PointF cursor{float(pt.x),float(pt.y)};
-        if (view.Hit(cursor) == Action::Map && !view.sizing) {
+        if (view.stone >= 0 && view.Gallery().Contains(cursor)) {
+            view.Navigate(GET_WHEEL_DELTA_WPARAM(wp)>0 ? -1 : 1);
+        } else if (view.Hit(cursor) == Action::Map && !view.sizing) {
             float steps = float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
             view.ZoomAt(cursor, view.zoom * std::pow(1.35f, steps));
         }
@@ -738,6 +999,7 @@ LRESULT CALLBACK MapWindow(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         case VK_HOME: view.Activate(Action::Fit); break;
         case VK_OEM_PLUS: case VK_ADD: view.Activate(Action::Plus); break;
         case VK_OEM_MINUS: case VK_SUBTRACT: view.Activate(Action::Minus); break;
+        case 'O': view.Activate(Action::Stones); break;
         case 'L': view.Activate(Action::Layers); break;
         case VK_SPACE: if (view.state.player) view.Activate(Action::Locate); break;
         }

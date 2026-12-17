@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "Environmental.h"
 #include <array>
 #include <chrono>
 #include <memory>
@@ -24,6 +25,7 @@ struct MapState {
     std::shared_ptr<const std::vector<Panel>> remaining;
     size_t total = 0;
     size_t unknown = 0;
+    Environment::State environment;
     bool operator==(const MapState&) const = default;
 };
 
@@ -44,6 +46,12 @@ private:
     std::shared_ptr<const std::vector<Panel>> panels;
     size_t unknown = 0;
 
+    Environment::State environment;
+    std::filesystem::path gameArchive;
+    std::chrono::steady_clock::time_point nextGlyphAttempt{};
+    bool checkedSave = false;
+    void LoadEnvironment();
+    void ReadReports(uintptr_t entities);
     Connection Connect();
     bool FindLayout();
     bool Ready(uintptr_t& manager, uintptr_t& entities) const;
